@@ -3,64 +3,64 @@
     {
       "id": "G",
       "name": "GIMSR Hospital",
-      "x": 150,
-      "y": 150,
+      "x": 83.3364,
+      "y": 17.7699,
       "type": "Hospital"
     },
     {
       "id": "N",
       "name": "NAD Junction",
-      "x": 350,
-      "y": 120,
+      "x": 83.2201,
+      "y": 17.7550,
       "type": "Junction"
     },
     {
       "id": "S",
       "name": "Simhachalam",
-      "x": 400,
-      "y": 50,
+      "x": 83.2429,
+      "y": 17.7667,
       "type": "Landmark"
     },
     {
       "id": "H",
       "name": "Hanumanthawaka",
-      "x": 550,
-      "y": 150,
+      "x": 83.3300,
+      "y": 17.7500,
       "type": "Junction"
     },
     {
       "id": "L",
       "name": "Lawsons Bay Colony",
-      "x": 600,
-      "y": 300,
+      "x": 83.3441,
+      "y": 17.7348,
       "type": "Residential"
     },
     {
       "id": "A",
       "name": "Akkayapalem",
-      "x": 100,
-      "y": 300,
+      "x": 83.3000,
+      "y": 17.7300,
       "type": "Residential"
     },
     {
       "id": "M",
       "name": "Maddilapalem",
-      "x": 350,
-      "y": 280,
+      "x": 83.3188,
+      "y": 17.7368,
       "type": "Residential"
     },
     {
       "id": "R",
       "name": "RTC Complex",
-      "x": 300,
-      "y": 420,
+      "x": 83.3052,
+      "y": 17.7262,
       "type": "Bus Terminal"
     },
     {
       "id": "K",
       "name": "RK Beach",
-      "x": 550,
-      "y": 450,
+      "x": 83.3275,
+      "y": 17.7118,
       "type": "Landmark"
     }
   ],

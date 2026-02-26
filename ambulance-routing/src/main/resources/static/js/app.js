@@ -6,6 +6,10 @@
 // ===== Global State =====
 let graphData = null;
 let currentPath = [];
+let map = null; // Leaflet map instance
+let mapPolylines = []; // Store drawn polylines
+let mapMarkers = []; // Store drawn markers
+let pathPolyline = null; // Store highlighted path polyline
 
 // ===== API Base URL =====
 const API_BASE = '/api';
@@ -18,7 +22,7 @@ const elements = {
     algorithm: document.getElementById('algorithm'),
     findRouteBtn: document.getElementById('findRouteBtn'),
     clearBtn: document.getElementById('clearBtn'),
-    graphCanvas: document.getElementById('graphCanvas'),
+    mapContainer: document.getElementById('map'),
     resultsContainer: document.getElementById('resultsContainer'),
     pathDisplay: document.getElementById('pathDisplay'),
     pathSteps: document.getElementById('pathSteps'),
@@ -62,13 +66,16 @@ async function initializeApp() {
     try {
         // Load graph data
         await loadGraph();
-        
+
         // Set up event listeners
         setupEventListeners();
-        
+
+        // Initialize Map
+        initMap();
+
         // Render initial graph
         renderGraph();
-        
+
         console.log('Application initialized successfully');
     } catch (error) {
         console.error('Initialization failed:', error);
@@ -83,7 +90,7 @@ async function loadGraph() {
         throw new Error('Failed to load graph data');
     }
     graphData = await response.json();
-    
+
     // Populate node dropdowns
     populateNodeDropdowns();
 }
@@ -101,7 +108,7 @@ async function runSimulation(startNode, endNode, traffic, algorithm) {
             algorithm
         })
     });
-    
+
     const result = await response.json();
     return result;
 }
@@ -110,13 +117,13 @@ async function runSimulation(startNode, endNode, traffic, algorithm) {
 function setupEventListeners() {
     // Find Route button
     elements.findRouteBtn.addEventListener('click', handleFindRoute);
-    
+
     // Clear button
     elements.clearBtn.addEventListener('click', handleClearGraph);
-    
+
     // Algorithm selection change
     elements.algorithm.addEventListener('change', updateAlgorithmInfo);
-    
+
     // Initialize algorithm info
     updateAlgorithmInfo();
 }
@@ -126,58 +133,129 @@ async function handleFindRoute() {
     const endNode = elements.endNode.value;
     const traffic = elements.traffic.value;
     const algorithm = elements.algorithm.value;
-    
+
     // Validation
     if (!startNode || !endNode) {
         showError('Please select both start and end locations');
         return;
     }
-    
+
     if (startNode === endNode) {
         showError('Start and end locations must be different');
         return;
     }
-    
+
     // Show loading state
     setLoading(true);
-    
+
+    // Get start/end node data
+    const startNodeData = graphData.nodes.find(n => n.id === startNode);
+    const endNodeData = graphData.nodes.find(n => n.id === endNode);
+
+    if (!startNodeData || !endNodeData) {
+        showError('Invalid nodes selected');
+        setLoading(false);
+        return;
+    }
+
     try {
-        const result = await runSimulation(startNode, endNode, traffic, algorithm);
-        
-        if (result.success) {
-            // Display results
-            displayResults(result);
-            
-            // Highlight path on graph
-            highlightPath(result.path);
-            
-            showSuccess('Route found successfully!');
-        } else {
-            showError(result.errorMessage || 'Failed to find a route');
-            displayFailure(result);
+        // Clear previous path
+        if (pathPolyline) {
+            map.removeControl(pathPolyline);
+            pathPolyline = null;
         }
+
+        const startTime = performance.now();
+
+        // 🟢 PURE OSRM ROUTING - Bypass Java Backend API
+        pathPolyline = L.Routing.control({
+            waypoints: [
+                L.latLng(startNodeData.y, startNodeData.x),
+                L.latLng(endNodeData.y, endNodeData.x)
+            ],
+            router: L.Routing.osrmv1({
+                serviceUrl: 'https://router.project-osrm.org/route/v1'
+            }),
+            lineOptions: {
+                styles: [{ color: '#2563eb', opacity: 0.9, weight: 8, className: 'path-line' }]
+            },
+            addWaypoints: false,
+            routeWhileDragging: false,
+            fitSelectedRoutes: true,
+            showAlternatives: false,
+            createMarker: function () { return null; }
+        }).addTo(map);
+
+        // Hide default routing instruction panel
+        pathPolyline.on('routesfound', function (e) {
+            const container = pathPolyline.getContainer();
+            if (container) {
+                container.style.display = 'none';
+            }
+
+            const routes = e.routes;
+            const route = routes[0]; // Shortest path found by OSRM
+
+            const endTime = performance.now();
+            const executionTimeMs = endTime - startTime;
+
+            // Create a mock result object to populate the metrics dashboard
+            const mockResult = {
+                success: true,
+                totalCost: route.summary.totalDistance / 1000, // meters to km
+                executionTimeMs: executionTimeMs,
+                nodesExplored: 'N/A (OSRM API)',
+                algorithm: 'Real World Shortest Path (OSRM)',
+                traffic: traffic,
+                pathNames: [startNodeData.name, '...Real Roads...', endNodeData.name]
+            };
+
+            displayResults(mockResult);
+            showSuccess('Real World Route found successfully!');
+            setLoading(false);
+        });
+
+        pathPolyline.on('routingerror', function (e) {
+            showError('OSRM API Error: Failed to find route.');
+            displayFailure({});
+            setLoading(false);
+        });
+
     } catch (error) {
         console.error('Simulation error:', error);
         showError('An error occurred while finding the route');
-    } finally {
         setLoading(false);
     }
 }
 
 function handleClearGraph() {
     currentPath = [];
-    renderGraph();
-    
+
     // Reset results display
     elements.resultsContainer.innerHTML = '<p class="placeholder-text">Run a simulation to see results</p>';
     elements.pathDisplay.style.display = 'none';
     elements.pathSteps.innerHTML = '';
+
+    // Clear highlights on map
+    if (pathPolyline) {
+        map.removeControl(pathPolyline);
+        pathPolyline = null;
+    }
+
+    // Reset marker styles
+    mapMarkers.forEach(m => {
+        const el = m.marker.getElement();
+        if (el && el.querySelector('.node-circle')) {
+            el.querySelector('.node-circle').style.stroke = 'white';
+            el.querySelector('.node-circle').style.strokeWidth = '2px';
+        }
+    });
 }
 
 function updateAlgorithmInfo() {
     const algorithm = elements.algorithm.value;
     const info = algorithmInfo[algorithm];
-    
+
     if (info) {
         elements.algorithmDetails.innerHTML = `
             <p><strong>${info.name}</strong></p>
@@ -190,13 +268,13 @@ function updateAlgorithmInfo() {
 
 // ===== UI Functions =====
 function populateNodeDropdowns() {
-    const nodeOptions = graphData.nodes.map(node => 
+    const nodeOptions = graphData.nodes.map(node =>
         `<option value="${node.id}">${node.name} (${node.id})</option>`
     ).join('');
-    
+
     elements.startNode.innerHTML = '<option value="">-- Select Start --</option>' + nodeOptions;
     elements.endNode.innerHTML = '<option value="">-- Select End --</option>' + nodeOptions;
-    
+
     // Default: GIMSR as start (hospital)
     elements.startNode.value = 'G';
 }
@@ -205,7 +283,7 @@ function setLoading(isLoading) {
     elements.findRouteBtn.disabled = isLoading;
     const btnText = elements.findRouteBtn.querySelector('.btn-text');
     const btnLoader = elements.findRouteBtn.querySelector('.btn-loader');
-    
+
     if (isLoading) {
         btnText.style.display = 'none';
         btnLoader.style.display = 'inline';
@@ -238,7 +316,7 @@ function displayResults(result) {
             <div class="value" style="font-size: 1rem;">${result.traffic}</div>
         </div>
     `;
-    
+
     // Display path
     elements.pathDisplay.style.display = 'block';
     elements.pathSteps.innerHTML = result.pathNames.map((name, index) => {
@@ -266,132 +344,151 @@ function displayFailure(result) {
     elements.pathDisplay.style.display = 'none';
 }
 
-// ===== Graph Rendering =====
+// ===== Map Integration (Leaflet) =====
+function initMap() {
+    if (!elements.mapContainer) return;
+
+    // Visakhapatnam central coordinates
+    const vizagCenter = [17.7292, 83.3150];
+
+    map = L.map('map').setView(vizagCenter, 13);
+
+    // Add OpenStreetMap tile layer
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '© OpenStreetMap contributors'
+    }).addTo(map);
+}
+
 function renderGraph() {
-    if (!graphData) return;
-    
-    const svg = elements.graphCanvas;
-    svg.innerHTML = '';
-    
-    // Create groups for layering
-    const edgesGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    const pathGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    const nodesGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    const labelsGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    
-    edgesGroup.id = 'edges';
-    pathGroup.id = 'path';
-    nodesGroup.id = 'nodes';
-    labelsGroup.id = 'labels';
-    
-    // Get current traffic setting for edge colors
-    const currentTraffic = elements.traffic.value;
-    
-    // Draw edges
-    graphData.edges.forEach(edge => {
-        const fromNode = graphData.nodes.find(n => n.id === edge.from);
-        const toNode = graphData.nodes.find(n => n.id === edge.to);
-        
-        if (fromNode && toNode) {
-            // Edge line
-            const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-            line.setAttribute('x1', fromNode.x);
-            line.setAttribute('y1', fromNode.y);
-            line.setAttribute('x2', toNode.x);
-            line.setAttribute('y2', toNode.y);
-            line.setAttribute('class', `edge-line ${edge.defaultTraffic.toLowerCase()}`);
-            line.setAttribute('data-from', edge.from);
-            line.setAttribute('data-to', edge.to);
-            edgesGroup.appendChild(line);
-            
-            // Edge label (distance)
-            const midX = (fromNode.x + toNode.x) / 2;
-            const midY = (fromNode.y + toNode.y) / 2;
-            
-            const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-            label.setAttribute('x', midX);
-            label.setAttribute('y', midY - 8);
-            label.setAttribute('class', 'edge-label');
-            label.textContent = `${edge.distance}km`;
-            labelsGroup.appendChild(label);
-        }
-    });
-    
-    // Draw nodes
+    if (!graphData || !map) return;
+
+    // Clear existing map layers
+    mapPolylines.forEach(pl => map.removeControl(pl));
+    mapMarkers.forEach(m => map.removeLayer(m.marker));
+    if (pathPolyline) {
+        map.removeControl(pathPolyline);
+    }
+
+    mapPolylines = [];
+    mapMarkers = [];
+    pathPolyline = null;
+
+    // Helper: Map node type to CSS color variable
+    const getColorForType = (type) => {
+        const t = type.toLowerCase();
+        if (t === 'hospital') return 'var(--hospital-color)';
+        if (t === 'junction' || t === 'bus terminal') return 'var(--junction-color)';
+        if (t === 'residential') return 'var(--residential-color)';
+        if (t === 'landmark') return 'var(--landmark-color)';
+        return '#333';
+    };
+
+    // Note: We are now completely hiding the predefined Java backend edges 
+    // to allow a clean view of the real world street network.
+
+    // Draw Nodes (Markers using custom DivIcon)
     graphData.nodes.forEach(node => {
-        // Node circle
-        const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-        circle.setAttribute('cx', node.x);
-        circle.setAttribute('cy', node.y);
-        circle.setAttribute('r', 20);
-        circle.setAttribute('class', `node-circle ${node.type.toLowerCase().replace(' ', '-')}`);
-        circle.setAttribute('data-id', node.id);
-        
-        // Click to select node
-        circle.addEventListener('click', () => selectNode(node.id));
-        
-        nodesGroup.appendChild(circle);
-        
-        // Node ID inside circle
-        const idText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-        idText.setAttribute('x', node.x);
-        idText.setAttribute('y', node.y + 4);
-        idText.setAttribute('class', 'node-id');
-        idText.textContent = node.id;
-        labelsGroup.appendChild(idText);
-        
-        // Node name label below
-        const nameText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-        nameText.setAttribute('x', node.x);
-        nameText.setAttribute('y', node.y + 38);
-        nameText.setAttribute('class', 'node-label');
-        nameText.textContent = node.name;
-        labelsGroup.appendChild(nameText);
+        const bgColor = getColorForType(node.type);
+
+        // Create custom HTML for the marker to mimic the previous SVG style
+        const html = `
+            <div style="position: relative; text-align: center;">
+                <div class="node-circle" style="
+                    background-color: ${bgColor}; 
+                    width: 24px; height: 24px; 
+                    border-radius: 50%; 
+                    border: 2px solid white;
+                    display: flex; align-items: center; justify-content: center;
+                    color: white; font-size: 10px; font-weight: bold;
+                    box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+                    margin: 0 auto;
+                ">${node.id}</div>
+                <div class="marker-label">${node.name}</div>
+            </div>
+        `;
+
+        const customIcon = L.divIcon({
+            className: 'custom-div-icon',
+            html: html,
+            iconSize: [100, 40], // Provide enough width for the label
+            iconAnchor: [50, 12]   // Anchor at the center of the circle
+        });
+
+        // Add marker to map ([y, x])
+        const marker = L.marker([node.y, node.x], { icon: customIcon }).addTo(map);
+
+        // Add click listener to select node
+        marker.on('click', () => {
+            selectNode(node.id);
+        });
+
+        // Store marker for later highlighting
+        mapMarkers.push({ id: node.id, marker: marker });
     });
-    
-    // Append groups in order (edges first, then path, then nodes, then labels)
-    svg.appendChild(edgesGroup);
-    svg.appendChild(pathGroup);
-    svg.appendChild(nodesGroup);
-    svg.appendChild(labelsGroup);
 }
 
 function highlightPath(path) {
-    if (!path || path.length < 2) return;
-    
+    if (!path || path.length < 2 || !map) return;
+
     currentPath = path;
-    
-    // Re-render graph first to clear any existing path
-    renderGraph();
-    
-    // Get path group
-    const pathGroup = document.getElementById('path');
-    
-    // Draw path segments
-    for (let i = 0; i < path.length - 1; i++) {
-        const fromId = path[i];
-        const toId = path[i + 1];
-        
-        const fromNode = graphData.nodes.find(n => n.id === fromId);
-        const toNode = graphData.nodes.find(n => n.id === toId);
-        
-        if (fromNode && toNode) {
-            const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-            line.setAttribute('x1', fromNode.x);
-            line.setAttribute('y1', fromNode.y);
-            line.setAttribute('x2', toNode.x);
-            line.setAttribute('y2', toNode.y);
-            line.setAttribute('class', 'path-line');
-            pathGroup.appendChild(line);
-        }
+
+    // Clear previous path
+    if (pathPolyline) {
+        map.removeControl(pathPolyline);
+        pathPolyline = null;
     }
-    
-    // Highlight path nodes
+
+    // Reset marker highlights
+    mapMarkers.forEach(m => {
+        const el = m.marker.getElement();
+        if (el && el.querySelector('.node-circle')) {
+            el.querySelector('.node-circle').style.stroke = 'white';
+            el.querySelector('.node-circle').style.strokeWidth = '2px';
+        }
+    });
+
+    // Build coordinate array for the path (Routing machine waypoints)
+    const waypoints = [];
+
     path.forEach(nodeId => {
-        const nodeCircle = document.querySelector(`.node-circle[data-id="${nodeId}"]`);
-        if (nodeCircle) {
-            nodeCircle.style.stroke = 'var(--path-color)';
-            nodeCircle.style.strokeWidth = '4';
+        const node = graphData.nodes.find(n => n.id === nodeId);
+        if (node) {
+            waypoints.push(L.latLng(node.y, node.x));
+        }
+
+        // Highlight nodes in path
+        const markerObj = mapMarkers.find(m => m.id === nodeId);
+        if (markerObj) {
+            const el = markerObj.marker.getElement();
+            if (el && el.querySelector('.node-circle')) {
+                el.querySelector('.node-circle').style.stroke = 'var(--path-color)';
+                el.querySelector('.node-circle').style.strokeWidth = '4px';
+            }
+        }
+    });
+
+    // Draw glowing routing path spanning all nodes in the output
+    pathPolyline = L.Routing.control({
+        waypoints: waypoints,
+        router: L.Routing.osrmv1({
+            serviceUrl: 'https://router.project-osrm.org/route/v1'
+        }),
+        lineOptions: {
+            styles: [{ color: '#2563eb', opacity: 0.9, weight: 8, className: 'path-line' }]
+        },
+        addWaypoints: false,
+        routeWhileDragging: false,
+        fitSelectedRoutes: true, // Auto pan/zoom map to fit path
+        showAlternatives: false,
+        createMarker: function () { return null; }
+    }).addTo(map);
+
+    // Hide default routing instruction panel
+    pathPolyline.on('routesfound', function (e) {
+        const container = pathPolyline.getContainer();
+        if (container) {
+            container.style.display = 'none';
         }
     });
 }
@@ -412,7 +509,7 @@ function selectNode(nodeId) {
 function showError(message) {
     elements.errorMessage.textContent = message;
     elements.errorToast.style.display = 'flex';
-    
+
     setTimeout(() => {
         hideToast();
     }, 5000);
@@ -425,7 +522,7 @@ function hideToast() {
 function showSuccess(message) {
     elements.successMessage.textContent = message;
     elements.successToast.style.display = 'flex';
-    
+
     setTimeout(() => {
         hideSuccessToast();
     }, 3000);
